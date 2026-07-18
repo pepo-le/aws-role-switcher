@@ -115,16 +115,18 @@ if [[ -n "$MFA_ARN" ]]; then
     MFA_OPTIONS=(--serial-number "$MFA_ARN" --token-code "$MFA_CODE")
 fi
 
+# 前回 source した際の一時クレデンシャルが環境に残っていると、資格情報チェーンで
+# 環境変数が最優先されるため、失効後の再実行は ExpiredToken で失敗し、失効前でも
+# 意図しないロールチェイニングになる。この呼び出しに限り常に除外し、
+# AssumeRole は必ず元の（長期）資格情報で行う。
+CREDS_ENV=(env -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY \
+               -u AWS_SESSION_TOKEN -u AWS_EXPIRATION)
+
 # プロファイルはこの呼び出しにだけ効かせる（AWS_PROFILE を export しないことで
 # シェルを汚さず、AssumeRole 失敗時にも設定を残さない）。
-# さらに、前回 source した際の一時クレデンシャルが環境に残っていると
-# --profile より優先されてプロファイルが無視されるため、この呼び出しに限り除外する。
 PROFILE_OPTIONS=()
-CREDS_ENV=()
 if [[ -n "$PROFILE" ]]; then
     PROFILE_OPTIONS=(--profile "$PROFILE")
-    CREDS_ENV=(env -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY \
-                   -u AWS_SESSION_TOKEN -u AWS_EXPIRATION)
 fi
 
 JSON=$("${CREDS_ENV[@]}" aws sts assume-role \
