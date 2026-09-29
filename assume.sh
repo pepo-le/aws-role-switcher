@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # assume.sh  ―  cross-account や MFA 用の一時クレデンシャルを取得して export する
 #
-# 使い方） source ./assume.sh [role-arn] [session-name] [mfa-arn] [profile]
-#   引数はすべて任意。実行すると role-arn → session-name → mfa-arn → profile の順に
-#   対話的に尋ねる。引数を渡した項目は [既定値] として表示され、Enter で確定できる。
+# 使い方） source ./assume.sh [role-arn] [session-name] [mfa-arn] [profile] [duration]
+#   引数はすべて任意。実行すると role-arn → session-name → mfa-arn → profile → duration の
+#   順に対話的に尋ねる。引数を渡した項目は [既定値] として表示され、Enter で確定できる。
+#   duration は秒数、または 90m / 2h のような分・時間指定（既定は 3600 秒 = 1 時間）。
 #   例）  source ./assume.sh                                   # 全部プロンプトで入力
 #        source ./assume.sh arn:aws:iam::999999999999:role/Admin cli-demo
+#        source ./assume.sh arn:aws:iam::999999999999:role/Admin cli-demo "" "" 2h
 #
 # jq と AWS CLI が入っている前提
 
@@ -24,7 +26,7 @@ else
 fi
 if [[ "$_sourced" -ne 1 ]]; then
     echo "このスクリプトは source して使ってください（export を現在のシェルへ反映するため）:" >&2
-    echo "  source ./assume.sh <role-arn> <session-name> [mfa-serial] [profile]" >&2
+    echo "  source ./assume.sh <role-arn> <session-name> [mfa-serial] [profile] [duration]" >&2
     exit 1
 fi
 unset _sourced
@@ -36,7 +38,7 @@ DEF_ROLE_ARN="${1:-}"
 DEF_SESSION="${2:-}"
 DEF_MFA_ARN="${3:-}"
 DEF_PROFILE="${4:-}"
-DURATION=3600             # 1 時間
+DEF_DURATION="${5:-3600}"   # 既定は 1 時間
 
 # プロンプトを少し見やすくする色設定（stderr が端末のときだけ色を付ける）。
 if [[ -t 2 ]]; then
@@ -68,6 +70,22 @@ _assume_ask() {
     printf '%s' "${_ans:-$_def}"
 }
 
+# 有効期間の入力（秒数、または s/m/h 付き）を秒に換算して stdout に返す。
+# 形式が不正、または AssumeRole が受け付ける 900〜43200 秒の範囲外なら 1 を返す。
+# 先頭 0 は bash の算術展開で 8 進数扱いになるため、形式の段階で弾いておく。
+_assume_to_seconds() {
+    local _in="$1" _n _sec
+    [[ "$_in" =~ ^[1-9][0-9]{0,5}[smh]?$ ]] || return 1
+    _n="${_in%[smh]}"
+    case "$_in" in
+        *h) _sec=$(( _n * 3600 )) ;;
+        *m) _sec=$(( _n * 60 )) ;;
+        *)  _sec=$_n ;;
+    esac
+    (( _sec >= 900 && _sec <= 43200 )) || return 1
+    printf '%s' "$_sec"
+}
+
 # role-arn（必須）: 空のうちは聞き直す
 _H_ROLE="引き受けるロールの ARN  例) arn:aws:iam::123456789012:role/Admin"
 ROLE_ARN=$(_assume_ask "ロール ARN" "$_H_ROLE" "$DEF_ROLE_ARN")
@@ -92,9 +110,18 @@ MFA_ARN=$(_assume_ask "MFA デバイス ARN（任意）" "$_H_MFA" "$DEF_MFA_ARN
 _H_PROFILE="使う認証プロファイル名。既定でよければ空のまま Enter  例) default, dev"
 PROFILE=$(_assume_ask "AWS プロファイル（任意）" "$_H_PROFILE" "$DEF_PROFILE")
 
-unset -f _assume_ask
-unset DEF_ROLE_ARN DEF_SESSION DEF_MFA_ARN DEF_PROFILE
-unset _H_ROLE _H_SESSION _H_MFA _H_PROFILE
+# duration: 15分〜12時間。1時間を超える値はロール側の MaxSessionDuration を
+# 引き上げてある場合のみ通る（ロールチェイニングでは常に 1 時間が上限）。
+_H_DURATION="900秒(15分)〜43200秒(12時間)。m/h 単位も可。1時間超はロールの最大セッション時間の設定次第  例) 3600, 90m, 2h"
+_DURATION_IN=$(_assume_ask "有効期間" "$_H_DURATION" "$DEF_DURATION")
+until DURATION=$(_assume_to_seconds "$_DURATION_IN"); do
+    echo "${_C_ERR}✗ 有効期間は 900〜43200 秒の範囲で、秒数か 90m / 2h の形式で入力してください。${_C_OFF}" >&2
+    _DURATION_IN=$(_assume_ask "有効期間" "$_H_DURATION" "$DEF_DURATION")
+done
+
+unset -f _assume_ask _assume_to_seconds
+unset DEF_ROLE_ARN DEF_SESSION DEF_MFA_ARN DEF_PROFILE DEF_DURATION
+unset _H_ROLE _H_SESSION _H_MFA _H_PROFILE _H_DURATION _DURATION_IN
 unset _C_TITLE _C_LABEL _C_HINT _C_ERR _C_OFF
 
 # 入力内容のサマリ（確認用）
@@ -104,6 +131,7 @@ echo "  role-arn     = $ROLE_ARN" >&2
 echo "  session-name = $SESSION" >&2
 [[ -n "$MFA_ARN" ]] && echo "  mfa-arn      = $MFA_ARN" >&2
 [[ -n "$PROFILE" ]] && echo "  profile      = $PROFILE" >&2
+echo "  duration     = $DURATION 秒" >&2
 
 # MFA とプロファイルのオプションは配列で構築する。
 # 文字列に詰めて未クォートで単語分割に頼ると、値に空白が混じった瞬間に壊れるため。
