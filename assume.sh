@@ -4,6 +4,7 @@
 # 使い方） source ./assume.sh [role-arn] [session-name] [mfa-arn] [profile] [duration]
 #   引数はすべて任意。実行すると role-arn → session-name → mfa-arn → profile → duration の
 #   順に対話的に尋ねる。引数を渡した項目は [既定値] として表示され、Enter で確定できる。
+#   session-name を渡さなかった場合は <ローカルのユーザー名>-<日時> を既定値にする。
 #   duration は秒数、または 90m / 2h のような分・時間指定（既定は 3600 秒 = 1 時間）。
 #   例）  source ./assume.sh                                   # 全部プロンプトで入力
 #        source ./assume.sh arn:aws:iam::999999999999:role/Admin cli-demo
@@ -39,6 +40,17 @@ DEF_SESSION="${2:-}"
 DEF_MFA_ARN="${3:-}"
 DEF_PROFILE="${4:-}"
 DEF_DURATION="${5:-3600}"   # 既定は 1 時間
+
+# session-name の既定値: <ローカルのユーザー名>-<日時>（例: alice-20260929-153012）。
+# 完全なランダムにしないのは、CloudTrail 上で誰のセッションかを読めるようにするため。
+# 使えない文字は - に置換し、日時部分（16文字）と合わせて 64 文字に収める。
+if [[ -z "$DEF_SESSION" ]]; then
+    _u="${USER:-$(id -un 2>/dev/null)}"
+    _u="${_u//[^A-Za-z0-9+=,.@_-]/-}"
+    _u="${_u:0:48}"
+    DEF_SESSION="${_u:-user}-$(date +%Y%m%d-%H%M%S)"
+    unset _u
+fi
 
 # プロンプトを少し見やすくする色設定（stderr が端末のときだけ色を付ける）。
 if [[ -t 2 ]]; then
